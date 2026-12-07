@@ -70,11 +70,15 @@ def fmt(k, v):
     return f"{v:.0f}%" if k == "debt" else f"{v:.1f}x"
 
 
-def card(r, rank):
+def reasons(r):
     best = sorted(r["pct"].items(), key=lambda x: -x[1])[:2]
     weak = sorted(r["pct"].items(), key=lambda x: x[1])[:2]
-    why = "; ".join(f"{LABEL[k]} {fmt(k, r[k])}" for k, _ in best)
-    risk = "; ".join(f"{LABEL[k]} {fmt(k, r[k])}" for k, _ in weak)
+    return ("; ".join(f"{LABEL[k]} {fmt(k, r[k])}" for k, _ in best),
+            "; ".join(f"{LABEL[k]} {fmt(k, r[k])}" for k, _ in weak))
+
+
+def card(r, rank):
+    why, risk = reasons(r)
     tgt = (f"analyst target {r['cur']} {r['target']:.0f} ({(r['target'] / r['price'] - 1) * 100:+.0f}%)"
            if r["target"] else "no analyst target available")
     table = "".join(f"<tr><td>{LABEL[k]}</td><td>{fmt(k, r[k])}</td></tr>" for k in FACTORS)
@@ -84,6 +88,28 @@ def card(r, rank):
             f"<p><b>Why it ranks high:</b> {why}.</p><p><b>Weakest areas:</b> {risk}.</p>"
             f"<p><b>Price:</b> {r['cur']} {r['price']:.0f}, {tgt}.</p><table>{table}</table></details>")
 
+
+JS = r"""
+const $=id=>document.getElementById(id);
+function say(t){$('a').textContent=t;speechSynthesis.cancel();speechSynthesis.speak(new SpeechSynthesisUtterance(t));}
+$('l').onclick=()=>{speechSynthesis.cancel();speechSynthesis.speak(new SpeechSynthesisUtterance(SPEECH));};
+function find(t){for(const m in D)for(const s of D[m]){const w=s.name.toLowerCase().split(/[ ,.]+/)[0];const b=s.sym.toLowerCase().split('.')[0];if((w.length>2&&t.includes(w))||t.split(/\W+/).includes(b))return[m,s];}return null;}
+function answer(t){t=t.toLowerCase();const f=find(t);
+ if(f){const m=f[0],s=f[1];
+  if(/risk|weak|concern|worr/.test(t))return `${s.name}: weakest areas are ${s.risk}.`;
+  if(/target|price/.test(t))return `${s.name} trades at ${s.cur} ${s.price}`+(s.target?`, analyst target ${s.target}.`:`, with no analyst target.`);
+  return `${s.name} ranks number ${s.rank} of ${D[m].length} in ${m} with a score of ${s.score}. Strongest on ${s.why}. Weakest areas: ${s.risk}.`;}
+ const mk=/india/.test(t)?'India':/\b(us|usa|america|american)\b/.test(t)?'US':null;
+ if(/top|best|pick|buy|invest/.test(t)||mk){const ks=mk?[mk]:Object.keys(D);return ks.map(k=>`${k}: `+D[k].slice(0,5).map(s=>`${s.rank}, ${s.name}, score ${s.score}`).join('. ')).join('. ');}
+ return "I can give you the top 5 for India or the US, or tell you about any stock in my lists, like why Reliance, or risks for Apple.";}
+const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
+$('m').onclick=()=>{if(!SR){say("Voice input isn't available here. Try opening Jarvis in Safari, or type your question.");return;}
+ const r=new SR();r.lang='en-IN';
+ r.onresult=e=>{const t=e.results[0][0].transcript;$('q').value=t;say(answer(t));};
+ r.onerror=()=>{$('a').textContent="I couldn't hear that. Check microphone permission for Safari, or type instead.";};
+ r.start();$('a').textContent="Listening...";};
+$('q').onkeydown=e=>{if(e.key==='Enter')say(answer(e.target.value));};
+"""
 
 CSS = """
 :root{--ink:#14202b;--mute:#5d6b78;--bg:#eef1f4;--card:#fff;--line:#d5dce2;--acc:#0f766e}
@@ -103,10 +129,11 @@ details p{margin:6px 14px}table{width:calc(100% - 28px);margin:8px 14px 14px;bor
 td{padding:5px 0;border-top:1px solid var(--line)}td+td{text-align:right}
 footer{color:var(--mute);font-size:13px;margin-top:32px}
 button{margin-top:14px;padding:10px 16px;border:1px solid var(--acc);border-radius:8px;background:none;color:var(--acc);font:600 15px system-ui}
+#talk{margin:16px 0}input{width:100%;margin-top:10px;padding:10px;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--ink);font:16px system-ui}#a{margin:10px 0 0}
 """
 
 if __name__ == "__main__":
-    out = {}
+    out, ranked = {}, {}
     for market, syms in WATCH.items():
         rows = []
         for s in syms:
@@ -114,18 +141,24 @@ if __name__ == "__main__":
                 rows.append(pull(s))
             except Exception as e:
                 print("skipped", s, "-", e)
-        out[market] = score(rows)[:5]
+        ranked[market] = score(rows)
+        out[market] = ranked[market][:5]
     today = dt.date.today().isoformat()
     body = "".join(f"<h2>{m}: top 5</h2>" + "".join(card(r, n) for n, r in enumerate(rs, 1))
                    for m, rs in out.items())
     speech = "Here are today's top picks. " + " ".join(
         f"{m}. " + ". ".join(f"Number {n}, {r['name']}, score {r['score']}" for n, r in enumerate(rs, 1)) + "."
         for m, rs in out.items())
+    data = {m: [dict(rank=n, name=r["name"], sym=r["sym"], score=r["score"], cur=r["cur"],
+                     price=round(r["price"]), target=round(r["target"]) if r["target"] else None,
+                     sector=r["sector"], why=reasons(r)[0], risk=reasons(r)[1])
+                for n, r in enumerate(rs, 1)] for m, rs in ranked.items()}
     page = (f"<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>"
             f"<title>Jarvis</title><link rel=manifest href=manifest.json><meta name=theme-color content=#0f766e><style>{CSS}</style><main><h1>Jarvis</h1>"
-            f"<p class=sub>Top picks for 1 to 3 year growth, {today}</p><button id=l>Listen to today's picks</button>{body}"
+            f"<p class=sub>Top picks for 1 to 3 year growth, {today}</p><button id=l>Listen to today's picks</button><div id=talk><button id=m>Talk to Jarvis</button><input id=q placeholder='Or type: top 5 India, why Reliance'><p id=a>Tap Talk and ask me about the picks.</p></div>{body}"
             f"<footer>Scores compare each stock with others in its own market (0 to 100). "
-            f"This is research to help you decide, not financial advice. Tap a stock for details.</footer></main><script>document.getElementById('l').onclick=function(){{speechSynthesis.cancel();speechSynthesis.speak(new SpeechSynthesisUtterance({json.dumps(speech)}))}}</script>")
+            f"This is research to help you decide, not financial advice. Tap a stock for details.</footer></main>"
+            "<script>const D=" + json.dumps(data) + ";const SPEECH=" + json.dumps(speech) + ";" + JS + "</script>")
     os.makedirs("docs", exist_ok=True); os.makedirs("data", exist_ok=True)
     open("docs/index.html", "w", encoding="utf-8").write(page)
     open(f"data/top5-{today}.json", "w").write(json.dumps(out, indent=1, default=float))
