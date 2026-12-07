@@ -16,6 +16,8 @@ jobs:
           python-version: "3.12"
       - run: pip install yfinance
       - run: python jarvis.py
+        env:
+          NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
       - run: |
           git config user.name "jarvis-bot"
           git config user.email "jarvis-bot@users.noreply.github.com"
