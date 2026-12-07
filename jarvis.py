@@ -13,9 +13,14 @@ WATCH = {
     "India": ["RELIANCE.NS", "TCS.NS", "HDFCBANK.NS", "INFY.NS", "ICICIBANK.NS",
               "BHARTIARTL.NS", "LT.NS", "BAJFINANCE.NS", "TITAN.NS", "M&M.NS",
               "SUNPHARMA.NS", "HCLTECH.NS", "ADANIPORTS.NS", "DMART.NS",
-              "TRENT.NS", "POLYCAB.NS", "PERSISTENT.NS", "CHOLAFIN.NS"],
+              "TRENT.NS", "POLYCAB.NS", "PERSISTENT.NS", "CHOLAFIN.NS",
+              "HINDUNILVR.NS", "ITC.NS", "KOTAKBANK.NS", "AXISBANK.NS", "SBIN.NS",
+              "ULTRACEMCO.NS", "DIVISLAB.NS", "BAJAJ-AUTO.NS", "TATASTEEL.NS",
+              "NTPC.NS", "COFORGE.NS", "NESTLEIND.NS"],
     "US": ["AAPL", "MSFT", "GOOGL", "AMZN", "NVDA", "META", "AVGO", "COST",
-           "LLY", "V", "MA", "NFLX", "AMD", "CRM", "ADBE", "JPM", "ORCL", "PANW"],
+           "LLY", "V", "MA", "NFLX", "AMD", "CRM", "ADBE", "JPM", "ORCL", "PANW",
+           "UBER", "NOW", "INTU", "ISRG", "ABBV", "HD", "PG", "KO", "BKNG",
+           "TMO", "CRWD", "UNH"],
 }
 
 # factor: (weight, 1 = higher is better, -1 = lower is better)
@@ -30,7 +35,7 @@ def pull(sym):
     i = t.info
     h = t.history(period="6mo")["Close"]
     return dict(
-        sym=sym, name=i.get("shortName", sym), cur=i.get("currency", ""),
+        sym=sym, name=i.get("shortName", sym), cur=i.get("currency", ""), sector=i.get("sector", ""),
         price=i.get("currentPrice") or float(h.iloc[-1]),
         rev=i.get("revenueGrowth"), earn=i.get("earningsGrowth"),
         roe=i.get("returnOnEquity"), debt=i.get("debtToEquity"),
@@ -74,7 +79,7 @@ def card(r, rank):
            if r["target"] else "no analyst target available")
     table = "".join(f"<tr><td>{LABEL[k]}</td><td>{fmt(k, r[k])}</td></tr>" for k in FACTORS)
     return (f"<details><summary><span class=rk>{rank}</span>"
-            f"<span class=nm><b>{r['name']}</b><small>{r['sym']}</small></span>"
+            f"<span class=nm><b>{r['name']}</b><small>{r['sym']} · {r['sector']}</small></span>"
             f"<span class=sc><i style='width:{r['score']}%'></i><em>{r['score']}</em></span></summary>"
             f"<p><b>Why it ranks high:</b> {why}.</p><p><b>Weakest areas:</b> {risk}.</p>"
             f"<p><b>Price:</b> {r['cur']} {r['price']:.0f}, {tgt}.</p><table>{table}</table></details>")
@@ -97,6 +102,7 @@ summary::-webkit-details-marker{display:none}summary:focus-visible{outline:2px s
 details p{margin:6px 14px}table{width:calc(100% - 28px);margin:8px 14px 14px;border-collapse:collapse}
 td{padding:5px 0;border-top:1px solid var(--line)}td+td{text-align:right}
 footer{color:var(--mute);font-size:13px;margin-top:32px}
+button{margin-top:14px;padding:10px 16px;border:1px solid var(--acc);border-radius:8px;background:none;color:var(--acc);font:600 15px system-ui}
 """
 
 if __name__ == "__main__":
@@ -112,12 +118,26 @@ if __name__ == "__main__":
     today = dt.date.today().isoformat()
     body = "".join(f"<h2>{m}: top 5</h2>" + "".join(card(r, n) for n, r in enumerate(rs, 1))
                    for m, rs in out.items())
+    speech = "Here are today's top picks. " + " ".join(
+        f"{m}. " + ". ".join(f"Number {n}, {r['name']}, score {r['score']}" for n, r in enumerate(rs, 1)) + "."
+        for m, rs in out.items())
     page = (f"<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>"
             f"<title>Jarvis</title><link rel=manifest href=manifest.json><meta name=theme-color content=#0f766e><style>{CSS}</style><main><h1>Jarvis</h1>"
-            f"<p class=sub>Top picks for 1 to 3 year growth, {today}</p>{body}"
+            f"<p class=sub>Top picks for 1 to 3 year growth, {today}</p><button id=l>Listen to today's picks</button>{body}"
             f"<footer>Scores compare each stock with others in its own market (0 to 100). "
-            f"This is research to help you decide, not financial advice. Tap a stock for details.</footer></main>")
+            f"This is research to help you decide, not financial advice. Tap a stock for details.</footer></main><script>document.getElementById('l').onclick=function(){{speechSynthesis.cancel();speechSynthesis.speak(new SpeechSynthesisUtterance({json.dumps(speech)}))}}</script>")
     os.makedirs("docs", exist_ok=True); os.makedirs("data", exist_ok=True)
     open("docs/index.html", "w", encoding="utf-8").write(page)
     open(f"data/top5-{today}.json", "w").write(json.dumps(out, indent=1, default=float))
+    topic = os.environ.get("NTFY_TOPIC")
+    if topic:
+        import urllib.request
+        msg = "\n".join(f"{m}: " + ", ".join(r["name"] for r in rs) for m, rs in out.items())
+        req = urllib.request.Request("https://ntfy.sh/" + topic, data=msg.encode("utf-8"),
+                                     headers={"Title": "Jarvis top 5 picks",
+                                              "Click": "https://plad31.github.io/jarvis"})
+        try:
+            urllib.request.urlopen(req, timeout=15)
+        except Exception as e:
+            print("notify failed", e)
     print("Done")
