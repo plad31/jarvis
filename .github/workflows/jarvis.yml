@@ -1,0 +1,24 @@
+name: Jarvis daily run
+on:
+  schedule:
+    - cron: "30 10 * * 1-5"   # after Indian market close
+    - cron: "30 22 * * 1-5"   # after US market close
+  workflow_dispatch:           # lets you run it by hand
+permissions:
+  contents: write
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install yfinance
+      - run: python jarvis.py
+      - run: |
+          git config user.name "jarvis-bot"
+          git config user.email "jarvis-bot@users.noreply.github.com"
+          git add -A
+          git commit -m "Jarvis update" || echo "nothing new"
+          git push
