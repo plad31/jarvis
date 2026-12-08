@@ -30,44 +30,66 @@ LABEL = {"rev": "revenue growth", "earn": "earnings growth", "roe": "return on e
          "debt": "debt to equity", "pe": "forward P/E", "mom": "6-month momentum"}
 
 
+OPP = {"rev": (20, 1), "earn": (15, 1), "pe": (20, -1), "upside": (15, 1),
+       "rr": (15, 1), "debt": (10, -1), "vol": (5, -1)}
+LABEL.update(upside="upside to analyst target", vol="yearly volatility", rr="reward vs risk")
+
+
 def pull(sym):
     t = yf.Ticker(sym)
     i = t.info
-    h = t.history(period="6mo")["Close"]
+    h = t.history(period="1y")["Close"]
+    n = len(h)
+    price = i.get("currentPrice") or float(h.iloc[-1])
+    target = i.get("targetMeanPrice")
+    upside = target / price - 1 if target else None
+    vol = float(h.pct_change().std() * 252 ** 0.5) if n > 60 else None
     return dict(
         sym=sym, name=i.get("shortName", sym), cur=i.get("currency", ""), sector=i.get("sector", ""),
-        price=i.get("currentPrice") or float(h.iloc[-1]),
-        rev=i.get("revenueGrowth"), earn=i.get("earningsGrowth"),
-        roe=i.get("returnOnEquity"), debt=i.get("debtToEquity"),
-        pe=i.get("forwardPE"), target=i.get("targetMeanPrice"),
-        mom=float(h.iloc[-1] / h.iloc[0] - 1) if len(h) > 20 else None)
+        price=price, rev=i.get("revenueGrowth"), earn=i.get("earningsGrowth"),
+        roe=i.get("returnOnEquity"), debt=i.get("debtToEquity"), pe=i.get("forwardPE"),
+        target=target, upside=upside, vol=vol,
+        rr=upside / vol if upside is not None and vol else None,
+        mom=float(h.iloc[-1] / h.iloc[max(0, n - 126)] - 1) if n > 20 else None)
 
 
-def score(rows):
+def score(rows, factors=FACTORS, tag=""):
     """Rank each factor within the market, then take a weighted average."""
+    pk, sk = "pct" + tag, "score" + tag
     for r in rows:
-        r["pct"] = {}
-    for k, (w, d) in FACTORS.items():
-        ok = lambda r: r[k] is not None and not (k == "pe" and r[k] <= 0)
+        r[pk] = {}
+    for k, (w, d) in factors.items():
+        ok = lambda r: r.get(k) is not None and not (k == "pe" and r[k] <= 0)
         vals = sorted(r[k] for r in rows if ok(r))
         if len(vals) < 2:
             continue
         for r in rows:
             if ok(r):
                 p = vals.index(r[k]) / (len(vals) - 1)
-                r["pct"][k] = p if d > 0 else 1 - p
+                r[pk][k] = p if d > 0 else 1 - p
     for r in rows:
-        tot = sum(FACTORS[k][0] for k in r["pct"])
-        r["score"] = round(100 * sum(FACTORS[k][0] * p for k, p in r["pct"].items()) / tot) if tot else 0
-    return sorted(rows, key=lambda r: -r["score"])
+        tot = sum(factors[k][0] for k in r[pk])
+        r[sk] = round(100 * sum(factors[k][0] * p for k, p in r[pk].items()) / tot) if tot else 0
+    return sorted(rows, key=lambda r: -r[sk])
 
 
 def fmt(k, v):
     if v is None:
         return "n/a"
-    if k in ("rev", "earn", "roe", "mom"):
+    if k in ("rev", "earn", "roe", "mom", "upside", "vol"):
         return f"{v * 100:.0f}%"
     return f"{v:.0f}%" if k == "debt" else f"{v:.1f}x"
+
+
+def opp_card(r, n):
+    return (f"<details><summary><span class=rk>{n}</span><span class=nm><b>{r['name']}</b>"
+            f"<small>{r['market']} · {r['sector']}</small></span>"
+            f"<span class=sc><i style='width:{r['score_o']}%'></i><em>{r['score_o']}</em></span></summary>"
+            f"<p><b>Valuation:</b> forward P/E {fmt('pe', r['pe'])}, upside to analyst target {fmt('upside', r['upside'])}.</p>"
+            f"<p><b>Growth:</b> revenue {fmt('rev', r['rev'])}, earnings {fmt('earn', r['earn'])}.</p>"
+            f"<p><b>Risk and reward:</b> debt to equity {fmt('debt', r['debt'])}, yearly volatility "
+            f"{fmt('vol', r['vol'])}, reward vs risk {fmt('rr', r['rr'])}.</p>"
+            f"<p><b>Price:</b> {r['cur']} {r['price']:.0f}.</p></details>")
 
 
 def reasons(r):
@@ -99,6 +121,7 @@ function answer(t){t=t.toLowerCase();const f=find(t);
   if(/risk|weak|concern|worr/.test(t))return `${s.name}: weakest areas are ${s.risk}.`;
   if(/target|price/.test(t))return `${s.name} trades at ${s.cur} ${s.price}`+(s.target?`, analyst target ${s.target}.`:`, with no analyst target.`);
   return `${s.name} ranks number ${s.rank} of ${D[m].length} in ${m} with a score of ${s.score}. Strongest on ${s.why}. Weakest areas: ${s.risk}.`;}
+ if(/opportunit|top 10|top ten/.test(t))return 'Top 10 opportunities: '+OPP.map((s,i)=>`${i+1}, ${s.name}, ${s.market}`).join('. ')+'.';
  const mk=/india/.test(t)?'India':/\b(us|usa|america|american)\b/.test(t)?'US':null;
  if(/top|best|pick|buy|invest/.test(t)||mk){const ks=mk?[mk]:Object.keys(D);return ks.map(k=>`${k}: `+D[k].slice(0,5).map(s=>`${s.rank}, ${s.name}, score ${s.score}`).join('. ')).join('. ');}
  return "I can give you the top 5 for India or the US, or tell you about any stock in my lists, like why Reliance, or risks for Apple.";}
@@ -133,20 +156,25 @@ button{margin-top:14px;padding:10px 16px;border:1px solid var(--acc);border-radi
 """
 
 if __name__ == "__main__":
-    out, ranked = {}, {}
+    out, ranked, allrows = {}, {}, []
     for market, syms in WATCH.items():
         rows = []
         for s in syms:
             try:
-                rows.append(pull(s))
+                rows.append(dict(pull(s), market=market))
             except Exception as e:
                 print("skipped", s, "-", e)
         ranked[market] = score(rows)
+        score(rows, OPP, "_o")
+        allrows += rows
         out[market] = ranked[market][:5]
+    top10 = sorted(allrows, key=lambda r: -r["score_o"])[:10]
     today = dt.date.today().isoformat()
-    body = "".join(f"<h2>{m}: top 5</h2>" + "".join(card(r, n) for n, r in enumerate(rs, 1))
+    body = ("<h2>Top 10 opportunities</h2><p class=sub>Attractive valuation, growth and a sensible risk and reward, across both markets.</p>"
+            + "".join(opp_card(r, n) for n, r in enumerate(top10, 1))) + "".join(f"<h2>{m}: top 5</h2>" + "".join(card(r, n) for n, r in enumerate(rs, 1))
                    for m, rs in out.items())
-    speech = "Here are today's top picks. " + " ".join(
+    speech = "Here are today's top 10 opportunities. " + ". ".join(
+        f"{n}, {r['name']}" for n, r in enumerate(top10, 1)) + ". Now the top 5 for each market. " + " ".join(
         f"{m}. " + ". ".join(f"Number {n}, {r['name']}, score {r['score']}" for n, r in enumerate(rs, 1)) + "."
         for m, rs in out.items())
     data = {m: [dict(rank=n, name=r["name"], sym=r["sym"], score=r["score"], cur=r["cur"],
@@ -158,14 +186,14 @@ if __name__ == "__main__":
             f"<p class=sub>Top picks for 1 to 3 year growth, {today}</p><button id=l>Listen to today's picks</button><div id=talk><button id=m>Talk to Jarvis</button><input id=q placeholder='Or type: top 5 India, why Reliance'><p id=a>Tap Talk and ask me about the picks.</p></div>{body}"
             f"<footer>Scores compare each stock with others in its own market (0 to 100). "
             f"This is research to help you decide, not financial advice. Tap a stock for details.</footer></main>"
-            "<script>const D=" + json.dumps(data) + ";const SPEECH=" + json.dumps(speech) + ";" + JS + "</script>")
+            "<script>const D=" + json.dumps(data) + ";const OPP=" + json.dumps([dict(name=r["name"], market=r["market"]) for r in top10]) + ";const SPEECH=" + json.dumps(speech) + ";" + JS + "</script>")
     os.makedirs("docs", exist_ok=True); os.makedirs("data", exist_ok=True)
     open("docs/index.html", "w", encoding="utf-8").write(page)
     open(f"data/top5-{today}.json", "w").write(json.dumps(out, indent=1, default=float))
     topic = os.environ.get("NTFY_TOPIC")
     if topic:
         import urllib.request
-        msg = "\n".join(f"{m}: " + ", ".join(r["name"] for r in rs) for m, rs in out.items())
+        msg = "Top 10: " + ", ".join(r["name"] for r in top10) + "\n" + "\n".join(f"{m}: " + ", ".join(r["name"] for r in rs) for m, rs in out.items())
         req = urllib.request.Request("https://ntfy.sh/" + topic, data=msg.encode("utf-8"),
                                      headers={"Title": "Jarvis top 5 picks",
                                               "Click": "https://plad31.github.io/jarvis"})
