@@ -6,8 +6,10 @@ Run:    python jarvis.py   (then open dashboard.html on your phone or laptop)
 Run it daily; each run saves top5-YYYY-MM-DD.json so Jarvis builds its history.
 Research aid only, not financial advice.
 """
-import json, os, datetime as dt
+import html, json, os, datetime as dt
 import yfinance as yf
+
+CHAT_URL = ""  # paste your Cloudflare Worker address here (inside the quotes)
 
 WATCH = {
     "India": ["RELIANCE.NS", "TCS.NS", "HDFCBANK.NS", "INFY.NS", "ICICIBANK.NS",
@@ -81,6 +83,93 @@ def fmt(k, v):
     return f"{v:.0f}%" if k == "debt" else f"{v:.1f}x"
 
 
+VIEWS = {}
+INDEX = {"India": ["^NSEI", "^INDIAVIX"], "US": ["^GSPC", "^VIX"]}
+
+
+def headlines(sym, n=5):
+    try:
+        out = []
+        for it in yf.Ticker(sym).news[:n]:
+            t = (it.get("content") or it).get("title")
+            if t:
+                out.append(t)
+        return out
+    except Exception:
+        return []
+
+
+def index_info(sym):
+    try:
+        h = yf.Ticker(sym).history(period="3mo")["Close"]
+        return dict(level=round(float(h.iloc[-1]), 1),
+                    change_1m_pct=round(float(h.iloc[-1] / h.iloc[max(0, len(h) - 22)] - 1) * 100, 1))
+    except Exception:
+        return None
+
+
+SYSTEM = ("You are a careful investment research analyst for a personal dashboard. Use ONLY the data and "
+          "headlines given and never invent facts or numbers. The horizon is 1 to 3 years. For each market write a "
+          "short mood summary, up to 3 key drivers and up to 3 risks. For every stock give a verdict, exactly one of: "
+          "Good to invest, Wait, Avoid, with a reason of at most 35 words that weighs valuation, growth, risk and any "
+          "news. If headlines are missing, say so rather than guess. Reply with JSON only, shaped as "
+          '{"India":{"mood":"","drivers":[],"risks":[]},"US":{"mood":"","drivers":[],"risks":[]},'
+          '"views":{"SYMBOL":{"verdict":"","reason":""}}}')
+
+
+def ai_brief(ranked, top10):
+    """Asks Claude for a market brief and invest/wait/avoid views. Needs ANTHROPIC_API_KEY."""
+    key = os.environ.get("ANTHROPIC_API_KEY")
+    if not key:
+        return None
+    import urllib.request
+    picks = {r["sym"]: r for rs in ranked.values() for r in rs[:5]}
+    picks.update({r["sym"]: r for r in top10})
+    pack = {"date": dt.date.today().isoformat(), "markets": {}}
+    for m in ranked:
+        pack["markets"][m] = dict(
+            indices={s: index_info(s) for s in INDEX[m]},
+            headlines=sum((headlines(s) for s in INDEX[m]), [])[:8],
+            stocks=[dict(sym=r["sym"], name=r["name"], sector=r["sector"], score=r["score"],
+                         forward_pe=r["pe"], revenue_growth=r["rev"], earnings_growth=r["earn"],
+                         debt_to_equity=r["debt"], volatility=r["vol"], analyst_upside=r["upside"],
+                         headlines=headlines(r["sym"], 4)) for r in picks.values() if r["market"] == m])
+    body = json.dumps({"model": "claude-sonnet-5-5", "max_tokens": 4000, "system": SYSTEM,
+                       "messages": [{"role": "user", "content": json.dumps(pack, default=float)}]})
+    req = urllib.request.Request("https://api.anthropic.com/v1/messages", data=body.encode(),
+                                 headers={"x-api-key": key, "anthropic-version": "2023-06-01",
+                                          "content-type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=120) as resp:
+            txt = "".join(b.get("text", "") for b in json.load(resp)["content"])
+        return json.loads(txt[txt.index("{"): txt.rindex("}") + 1])
+    except Exception as e:
+        print("AI brief failed:", e)
+        return None
+
+
+def view_text(sym):
+    v = VIEWS.get(sym)
+    return f"{v.get('verdict', '')}: {v.get('reason', '')}" if v else ""
+
+
+def view_html(sym):
+    v = view_text(sym)
+    return f"<p><b>Jarvis view.</b> {html.escape(v)}</p>" if v else ""
+
+
+def brief_html(b):
+    rows = ""
+    for m in ("India", "US"):
+        x = (b or {}).get(m)
+        if isinstance(x, dict):
+            rows += (f"<div class=brief><b>{m}:</b> {html.escape(str(x.get('mood', '')))}<br>"
+                     f"<small>Drivers: {html.escape('; '.join(map(str, x.get('drivers', []))))}. "
+                     f"Risks: {html.escape('; '.join(map(str, x.get('risks', []))))}.</small></div>")
+    return ("<h2>Market brief</h2>" + rows + "<p class=sub>Written by AI from today's numbers and headlines. "
+            "It can be wrong, so check the reasons.</p>") if rows else ""
+
+
 def opp_card(r, n):
     return (f"<details><summary><span class=rk>{n}</span><span class=nm><b>{r['name']}</b>"
             f"<small>{r['market']} · {r['sector']}</small></span>"
@@ -89,7 +178,7 @@ def opp_card(r, n):
             f"<p><b>Growth:</b> revenue {fmt('rev', r['rev'])}, earnings {fmt('earn', r['earn'])}.</p>"
             f"<p><b>Risk and reward:</b> debt to equity {fmt('debt', r['debt'])}, yearly volatility "
             f"{fmt('vol', r['vol'])}, reward vs risk {fmt('rr', r['rr'])}.</p>"
-            f"<p><b>Price:</b> {r['cur']} {r['price']:.0f}.</p></details>")
+            f"{view_html(r['sym'])}<p><b>Price:</b> {r['cur']} {r['price']:.0f}.</p></details>")
 
 
 def reasons(r):
@@ -108,7 +197,7 @@ def card(r, rank):
             f"<span class=nm><b>{r['name']}</b><small>{r['sym']} · {r['sector']}</small></span>"
             f"<span class=sc><i style='width:{r['score']}%'></i><em>{r['score']}</em></span></summary>"
             f"<p><b>Why it ranks high:</b> {why}.</p><p><b>Weakest areas:</b> {risk}.</p>"
-            f"<p><b>Price:</b> {r['cur']} {r['price']:.0f}, {tgt}.</p><table>{table}</table></details>")
+            f"{view_html(r['sym'])}<p><b>Price:</b> {r['cur']} {r['price']:.0f}, {tgt}.</p><table>{table}</table></details>")
 
 
 JS = r"""
@@ -120,18 +209,30 @@ function answer(t){t=t.toLowerCase();const f=find(t);
  if(f){const m=f[0],s=f[1];
   if(/risk|weak|concern|worr/.test(t))return `${s.name}: weakest areas are ${s.risk}.`;
   if(/target|price/.test(t))return `${s.name} trades at ${s.cur} ${s.price}`+(s.target?`, analyst target ${s.target}.`:`, with no analyst target.`);
-  return `${s.name} ranks number ${s.rank} of ${D[m].length} in ${m} with a score of ${s.score}. Strongest on ${s.why}. Weakest areas: ${s.risk}.`;}
+  return `${s.name} ranks number ${s.rank} of ${D[m].length} in ${m} with a score of ${s.score}. Strongest on ${s.why}. Weakest areas: ${s.risk}.${s.view?` My view, ${s.view}.`:''}`;}
  if(/opportunit|top 10|top ten/.test(t))return 'Top 10 opportunities: '+OPP.map((s,i)=>`${i+1}, ${s.name}, ${s.market}`).join('. ')+'.';
  const mk=/india/.test(t)?'India':/\b(us|usa|america|american)\b/.test(t)?'US':null;
  if(/top|best|pick|buy|invest/.test(t)||mk){const ks=mk?[mk]:Object.keys(D);return ks.map(k=>`${k}: `+D[k].slice(0,5).map(s=>`${s.rank}, ${s.name}, score ${s.score}`).join('. ')).join('. ');}
  return "I can give you the top 5 for India or the US, or tell you about any stock in my lists, like why Reliance, or risks for Apple.";}
+async function ask(t){
+ try{speechSynthesis.speak(new SpeechSynthesisUtterance(''));}catch(e){}
+ if(!CHAT_URL)return say(answer(t));
+ let pw='';try{pw=localStorage.getItem('jpw')||'';}catch(e){}
+ if(!pw){pw=prompt('Jarvis passphrase:')||'';if(!pw)return say(answer(t));try{localStorage.setItem('jpw',pw);}catch(e){}}
+ $('a').textContent='Thinking...';
+ try{const r=await fetch(CHAT_URL,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({q:t,pw:pw,ctx:{ranked:D,top10:OPP}})});
+  const j=await r.json();
+  if(r.status===401){try{localStorage.removeItem('jpw');}catch(e){}return say('That passphrase was not accepted. Ask again to retry.');}
+  if(j.answer)return say(j.answer);
+  say(answer(t));$('a').textContent+=' (AI unavailable: '+(j.error||r.status)+')';
+ }catch(e){say(answer(t));}}
 const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
-$('m').onclick=()=>{if(!SR){say("Voice input isn't available here. Try opening Jarvis in Safari, or type your question.");return;}
+$('m').onclick=()=>{try{speechSynthesis.speak(new SpeechSynthesisUtterance(''));}catch(e){}if(!SR){say("Voice input isn't available here. Try opening Jarvis in Safari, or type your question.");return;}
  const r=new SR();r.lang='en-IN';
- r.onresult=e=>{const t=e.results[0][0].transcript;$('q').value=t;say(answer(t));};
+ r.onresult=e=>{const t=e.results[0][0].transcript;$('q').value=t;ask(t);};
  r.onerror=()=>{$('a').textContent="I couldn't hear that. Check microphone permission for Safari, or type instead.";};
  r.start();$('a').textContent="Listening...";};
-$('q').onkeydown=e=>{if(e.key==='Enter')say(answer(e.target.value));};
+$('q').onkeydown=e=>{if(e.key==='Enter')ask(e.target.value);};
 """
 
 CSS = """
@@ -152,7 +253,7 @@ details p{margin:6px 14px}table{width:calc(100% - 28px);margin:8px 14px 14px;bor
 td{padding:5px 0;border-top:1px solid var(--line)}td+td{text-align:right}
 footer{color:var(--mute);font-size:13px;margin-top:32px}
 button{margin-top:14px;padding:10px 16px;border:1px solid var(--acc);border-radius:8px;background:none;color:var(--acc);font:600 15px system-ui}
-#talk{margin:16px 0}input{width:100%;margin-top:10px;padding:10px;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--ink);font:16px system-ui}#a{margin:10px 0 0}
+#talk{margin:16px 0}input{width:100%;margin-top:10px;padding:10px;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--ink);font:16px system-ui}#a{margin:10px 0 0}.brief{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px 14px;margin:8px 0}
 """
 
 if __name__ == "__main__":
@@ -169,24 +270,27 @@ if __name__ == "__main__":
         allrows += rows
         out[market] = ranked[market][:5]
     top10 = sorted(allrows, key=lambda r: -r["score_o"])[:10]
+    brief = ai_brief(ranked, top10) or {}
+    VIEWS.update({k: v for k, v in brief.get("views", {}).items() if isinstance(v, dict)})
     today = dt.date.today().isoformat()
-    body = ("<h2>Top 10 opportunities</h2><p class=sub>Attractive valuation, growth and a sensible risk and reward, across both markets.</p>"
+    body = (brief_html(brief) + "<h2>Top 10 opportunities</h2><p class=sub>Attractive valuation, growth and a sensible risk and reward, across both markets.</p>"
             + "".join(opp_card(r, n) for n, r in enumerate(top10, 1))) + "".join(f"<h2>{m}: top 5</h2>" + "".join(card(r, n) for n, r in enumerate(rs, 1))
                    for m, rs in out.items())
-    speech = "Here are today's top 10 opportunities. " + ". ".join(
+    speech = ("Market brief. " + " ".join(f"{m}: {brief[m].get('mood', '')}" for m in ("India", "US")
+                                          if isinstance(brief.get(m), dict)) + " " if brief else "") + "Here are today's top 10 opportunities. " + ". ".join(
         f"{n}, {r['name']}" for n, r in enumerate(top10, 1)) + ". Now the top 5 for each market. " + " ".join(
         f"{m}. " + ". ".join(f"Number {n}, {r['name']}, score {r['score']}" for n, r in enumerate(rs, 1)) + "."
         for m, rs in out.items())
     data = {m: [dict(rank=n, name=r["name"], sym=r["sym"], score=r["score"], cur=r["cur"],
                      price=round(r["price"]), target=round(r["target"]) if r["target"] else None,
-                     sector=r["sector"], why=reasons(r)[0], risk=reasons(r)[1])
+                     sector=r["sector"], why=reasons(r)[0], risk=reasons(r)[1], view=view_text(r["sym"]))
                 for n, r in enumerate(rs, 1)] for m, rs in ranked.items()}
     page = (f"<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>"
             f"<title>Jarvis</title><link rel=manifest href=manifest.json><meta name=theme-color content=#0f766e><style>{CSS}</style><main><h1>Jarvis</h1>"
             f"<p class=sub>Top picks for 1 to 3 year growth, {today}</p><button id=l>Listen to today's picks</button><div id=talk><button id=m>Talk to Jarvis</button><input id=q placeholder='Or type: top 5 India, why Reliance'><p id=a>Tap Talk and ask me about the picks.</p></div>{body}"
             f"<footer>Scores compare each stock with others in its own market (0 to 100). "
             f"This is research to help you decide, not financial advice. Tap a stock for details.</footer></main>"
-            "<script>const D=" + json.dumps(data) + ";const OPP=" + json.dumps([dict(name=r["name"], market=r["market"]) for r in top10]) + ";const SPEECH=" + json.dumps(speech) + ";" + JS + "</script>")
+            "<script>const CHAT_URL=" + json.dumps(CHAT_URL) + ";const D=" + json.dumps(data) + ";const OPP=" + json.dumps([dict(name=r["name"], market=r["market"]) for r in top10]) + ";const SPEECH=" + json.dumps(speech) + ";" + JS + "</script>")
     os.makedirs("docs", exist_ok=True); os.makedirs("data", exist_ok=True)
     open("docs/index.html", "w", encoding="utf-8").write(page)
     open(f"data/top5-{today}.json", "w").write(json.dumps(out, indent=1, default=float))
