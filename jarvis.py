@@ -153,32 +153,23 @@ def view_text(sym):
     return f"{v.get('verdict', '')}: {v.get('reason', '')}" if v else ""
 
 
+def esc(x):
+    return html.escape(str(x))
+
+
 def view_html(sym):
     v = view_text(sym)
-    return f"<p><b>Jarvis view.</b> {html.escape(v)}</p>" if v else ""
+    return f"<p><b>Jarvis view.</b> {esc(v)}</p>" if v else ""
 
 
-def brief_html(b):
-    rows = ""
-    for m in ("India", "US"):
-        x = (b or {}).get(m)
-        if isinstance(x, dict):
-            rows += (f"<div class=brief><b>{m}:</b> {html.escape(str(x.get('mood', '')))}<br>"
-                     f"<small>Drivers: {html.escape('; '.join(map(str, x.get('drivers', []))))}. "
-                     f"Risks: {html.escape('; '.join(map(str, x.get('risks', []))))}.</small></div>")
-    return ("<h2>Market brief</h2>" + rows + "<p class=sub>Written by AI from today's numbers and headlines. "
-            "It can be wrong, so check the reasons.</p>") if rows else ""
+def chip(sym):
+    v = VIEWS.get(sym, {}).get("verdict", "")
+    cls = {"Good to invest": "g", "Wait": "w", "Avoid": "a"}.get(v, "")
+    return f"<span class='chip {cls}'>{esc(v)}</span>" if v else ""
 
 
-def opp_card(r, n):
-    return (f"<details><summary><span class=rk>{n}</span><span class=nm><b>{r['name']}</b>"
-            f"<small>{r['market']} · {r['sector']}</small></span>"
-            f"<span class=sc><i style='width:{r['score_o']}%'></i><em>{r['score_o']}</em></span></summary>"
-            f"<p><b>Valuation:</b> forward P/E {fmt('pe', r['pe'])}, upside to analyst target {fmt('upside', r['upside'])}.</p>"
-            f"<p><b>Growth:</b> revenue {fmt('rev', r['rev'])}, earnings {fmt('earn', r['earn'])}.</p>"
-            f"<p><b>Risk and reward:</b> debt to equity {fmt('debt', r['debt'])}, yearly volatility "
-            f"{fmt('vol', r['vol'])}, reward vs risk {fmt('rr', r['rr'])}.</p>"
-            f"{view_html(r['sym'])}<p><b>Price:</b> {r['cur']} {r['price']:.0f}.</p></details>")
+def ring(n):
+    return f"<span class=ring style='--p:{n}'><b>{n}</b></span>"
 
 
 def reasons(r):
@@ -188,16 +179,47 @@ def reasons(r):
             "; ".join(f"{LABEL[k]} {fmt(k, r[k])}" for k, _ in weak))
 
 
-def card(r, rank):
+def stock_card(r, n, opp=False):
+    if opp:
+        facts = [("Forward P/E", fmt("pe", r["pe"])), ("Upside to target", fmt("upside", r["upside"])),
+                 ("Revenue growth", fmt("rev", r["rev"])), ("Earnings growth", fmt("earn", r["earn"])),
+                 ("Volatility", fmt("vol", r["vol"])), ("Reward vs risk", fmt("rr", r["rr"]))]
+    else:
+        facts = [(LABEL[k].capitalize(), fmt(k, r[k])) for k in FACTORS]
+    rows = "".join(f"<tr><td>{a}</td><td>{b}</td></tr>" for a, b in facts)
     why, risk = reasons(r)
-    tgt = (f"analyst target {r['cur']} {r['target']:.0f} ({(r['target'] / r['price'] - 1) * 100:+.0f}%)"
-           if r["target"] else "no analyst target available")
-    table = "".join(f"<tr><td>{LABEL[k]}</td><td>{fmt(k, r[k])}</td></tr>" for k in FACTORS)
-    return (f"<details><summary><span class=rk>{rank}</span>"
-            f"<span class=nm><b>{r['name']}</b><small>{r['sym']} · {r['sector']}</small></span>"
-            f"<span class=sc><i style='width:{r['score']}%'></i><em>{r['score']}</em></span></summary>"
-            f"<p><b>Why it ranks high:</b> {why}.</p><p><b>Weakest areas:</b> {risk}.</p>"
-            f"{view_html(r['sym'])}<p><b>Price:</b> {r['cur']} {r['price']:.0f}, {tgt}.</p><table>{table}</table></details>")
+    tgt = f", analyst target {r['cur']} {r['target']:.0f}" if r["target"] else ""
+    return (f"<details class=card><summary>{ring(r['score_o' if opp else 'score'])}"
+            f"<span class=nm><b>{esc(r['name'])}</b><small>#{n} · {r['market']} · {esc(r['sector'])}</small></span>"
+            f"{chip(r['sym'])}</summary>{view_html(r['sym'])}<p><b>Strongest:</b> {why}.</p>"
+            f"<p><b>Weakest:</b> {risk}.</p><p><b>Price:</b> {r['cur']} {r['price']:.0f}{tgt}.</p>"
+            f"<table>{rows}</table></details>")
+
+
+def rank_table(rs):
+    rows = "".join(f"<tr><td>{n}</td><td>{esc(r['name'])}</td><td>{r['score']}</td></tr>"
+                   for n, r in enumerate(rs, 1))
+    return f"<details class=card><summary><b>See all {len(rs)} ranked</b></summary><table>{rows}</table></details>"
+
+
+NAMES = {"^NSEI": "Nifty 50", "^INDIAVIX": "India VIX", "^GSPC": "S&P 500", "^VIX": "US VIX"}
+
+
+def tile(name, i):
+    if not i:
+        return ""
+    cls = "up" if i["change_1m_pct"] >= 0 else "dn"
+    return (f"<div class=tile><small>{name}</small><b>{i['level']:,}</b>"
+            f"<span class={cls}>{i['change_1m_pct']:+.1f}% in 1 month</span></div>")
+
+
+def mood(b, m):
+    x = (b or {}).get(m)
+    if not isinstance(x, dict):
+        return ""
+    return (f"<div class=w><h3>{m} market mood</h3><p>{esc(x.get('mood', ''))}</p>"
+            f"<small><b>Drivers:</b> {esc('; '.join(map(str, x.get('drivers', []))))}<br>"
+            f"<b>Risks:</b> {esc('; '.join(map(str, x.get('risks', []))))}</small></div>")
 
 
 JS = r"""
@@ -216,6 +238,7 @@ function answer(t){t=t.toLowerCase();const f=find(t);
  return "I can give you the top 5 for India or the US, or tell you about any stock in my lists, like why Reliance, or risks for Apple.";}
 async function ask(t){
  try{speechSynthesis.speak(new SpeechSynthesisUtterance(''));}catch(e){}
+ const lm=t.match(/^(look ?up|research|analy[sz]e)\s+(.+)/i);if(lm)return lookup(lm[2]);
  if(!CHAT_URL)return say(answer(t));
  let pw='';try{pw=localStorage.getItem('jpw')||'';}catch(e){}
  if(!pw){pw=prompt('Jarvis passphrase:')||'';if(!pw)return say(answer(t));try{localStorage.setItem('jpw',pw);}catch(e){}}
@@ -233,27 +256,54 @@ $('m').onclick=()=>{try{speechSynthesis.speak(new SpeechSynthesisUtterance(''));
  r.onerror=()=>{$('a').textContent="I couldn't hear that. Check microphone permission for Safari, or type instead.";};
  r.start();$('a').textContent="Listening...";};
 $('q').onkeydown=e=>{if(e.key==='Enter')ask(e.target.value);};
+
+$('go').onclick=()=>ask($('q').value);
+$('lk').onclick=()=>{const t=$('q').value.trim();if(t)lookup(t);};
+document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>{document.querySelectorAll('nav button').forEach(x=>x.setAttribute('aria-selected',x===b));document.querySelectorAll('main section').forEach(s=>s.hidden=s.id!==b.dataset.t);window.scrollTo(0,0);});
+const esc=s=>String(s==null?'':s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+function resCard(x){const li=a=>(a||[]).map(i=>`<li>${esc(i)}</li>`).join('');const v=x.verdict==='Good to invest'?'g':x.verdict==='Avoid'?'a':'w';
+ return `<div class=card2><div class=hd><span class=ring style="--p:${+x.score||0}"><b>${+x.score||0}</b></span><div style="flex:1"><b>${esc(x.name)} (${esc(x.symbol)})</b><br><small>${esc(x.market)} · ${esc(x.currency)} ${esc(x.price)} · ${esc(x.as_of)}</small></div><span class="chip ${v}">${esc(x.verdict)}</span></div><p>${esc(x.summary)}</p><p><b>Valuation:</b> ${esc(x.valuation)}</p><p><b>Growth:</b> ${esc(x.growth)}</p><p><b>Risk:</b> ${esc(x.risk)}</p><p><b>Recent news</b></p><ul>${li((x.news||[]).map(n=>n.headline+(n.impact?' ('+n.impact+')':'')))}</ul><p><b>Drivers</b></p><ul>${li(x.drivers)}</ul><p><b>Risks</b></p><ul>${li(x.risks)}</ul><small>Sources: ${esc((x.sources||[]).join(', '))}. AI research from web results, can be wrong. Not financial advice.</small></div>`;}
+async function lookup(q){
+ try{speechSynthesis.speak(new SpeechSynthesisUtterance(''));}catch(e){}
+ if(!CHAT_URL){$('a').textContent='Live lookup needs the Cloudflare Worker set up first.';return;}
+ let pw='';try{pw=localStorage.getItem('jpw')||'';}catch(e){}
+ if(!pw){pw=prompt('Jarvis passphrase:')||'';if(!pw)return;try{localStorage.setItem('jpw',pw);}catch(e){}}
+ $('a').textContent='Researching '+q+'. This can take up to a minute...';$('res').innerHTML='';
+ try{const r=await fetch(CHAT_URL,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({mode:'lookup',q:q,pw:pw})});
+  const j=await r.json();
+  if(r.status===401){try{localStorage.removeItem('jpw');}catch(e){}return say('That passphrase was not accepted. Try again.');}
+  const x=j.result;if(!x){$('a').textContent='Could not get a result: '+(j.error||j.answer||r.status);return;}
+  $('res').innerHTML=resCard(x);say(`${x.name}: score ${x.score} out of 100. ${x.verdict}. ${x.summary}`);
+ }catch(e){$('a').textContent='Lookup failed. Check your connection and try again.';}}
 """
 
+
 CSS = """
-:root{--ink:#14202b;--mute:#5d6b78;--bg:#eef1f4;--card:#fff;--line:#d5dce2;--acc:#0f766e}
-@media(prefers-color-scheme:dark){:root{--ink:#e8edf1;--mute:#9aa8b4;--bg:#10171d;--card:#18222a;--line:#2a3640;--acc:#2dd4bf}}
+:root{--ink:#14202b;--mute:#5d6b78;--bg:#eef1f4;--card:#fff;--line:#d5dce2;--acc:#0f766e;--g:#15803d;--amb:#a16207;--red:#b91c1c}
+@media(prefers-color-scheme:dark){:root{--ink:#e8edf1;--mute:#9aa8b4;--bg:#10171d;--card:#18222a;--line:#2a3640;--acc:#2dd4bf;--g:#4ade80;--amb:#fbbf24;--red:#f87171}}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,sans-serif}
-main{max-width:640px;margin:0 auto;padding:20px 16px 48px}
-h1{font:600 34px Georgia,serif;margin:8px 0 2px}h2{font:600 20px Georgia,serif;margin:32px 0 10px}
-.sub{color:var(--mute);margin:0}details{background:var(--card);border:1px solid var(--line);border-radius:10px;margin:8px 0}
-summary{display:flex;align-items:center;gap:12px;padding:12px 14px;cursor:pointer;list-style:none}
-summary::-webkit-details-marker{display:none}summary:focus-visible{outline:2px solid var(--acc)}
-.rk{font:600 22px Georgia,serif;width:22px;color:var(--acc)}.nm{flex:1;min-width:0}
-.nm b{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.nm small{color:var(--mute)}
-.sc{position:relative;width:84px;height:26px;border:1px solid var(--line);border-radius:6px;overflow:hidden}
-.sc i{position:absolute;inset:0 auto 0 0;background:var(--acc);opacity:.28}
-.sc em{position:absolute;inset:0;display:grid;place-items:center;font:600 14px system-ui}
-details p{margin:6px 14px}table{width:calc(100% - 28px);margin:8px 14px 14px;border-collapse:collapse}
-td{padding:5px 0;border-top:1px solid var(--line)}td+td{text-align:right}
-footer{color:var(--mute);font-size:13px;margin-top:32px}
-button{margin-top:14px;padding:10px 16px;border:1px solid var(--acc);border-radius:8px;background:none;color:var(--acc);font:600 15px system-ui}
-#talk{margin:16px 0}input{width:100%;margin-top:10px;padding:10px;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--ink);font:16px system-ui}#a{margin:10px 0 0}.brief{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px 14px;margin:8px 0}
+main{max-width:960px;margin:0 auto;padding:16px 14px 48px}
+header{display:flex;align-items:center;gap:12px;flex-wrap:wrap}h1{font:600 30px Georgia,serif;margin:0}
+h2{font:600 19px Georgia,serif;margin:24px 0 10px}h3{margin:0 0 6px;font-size:15px}.sub{color:var(--mute);margin:0}
+header .sub{flex:1}nav{display:flex;gap:6px;overflow-x:auto;position:sticky;top:0;background:var(--bg);padding:10px 0;z-index:5}
+button{padding:9px 14px;border:1px solid var(--acc);border-radius:8px;background:none;color:var(--acc);font:600 14px system-ui;white-space:nowrap}
+nav button{border-color:var(--line);color:var(--mute)}nav button[aria-selected=true]{background:var(--acc);border-color:var(--acc);color:var(--bg)}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(290px,1fr));gap:10px;align-items:start}
+.tiles{display:grid;grid-template-columns:repeat(2,1fr);gap:10px;margin:6px 0 12px}@media(min-width:700px){.tiles{grid-template-columns:repeat(4,1fr)}}
+.tile,.w,.card,.card2{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px 14px}
+.tile{display:flex;flex-direction:column}.tile small{color:var(--mute)}.tile b{font:600 22px Georgia,serif}.up{color:var(--g)}.dn{color:var(--red)}
+.card{padding:0}summary{display:flex;align-items:center;gap:12px;padding:12px 14px;cursor:pointer;list-style:none}
+summary::-webkit-details-marker{display:none}summary:focus-visible,button:focus-visible{outline:2px solid var(--acc)}
+.card>:not(summary){margin-left:14px;margin-right:14px}.card>table{width:calc(100% - 28px);margin-bottom:14px}
+.nm{flex:1;min-width:0}.nm b{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.nm small{color:var(--mute)}
+.ring{--p:0;width:46px;height:46px;flex:none;border-radius:50%;display:grid;place-items:center;background:conic-gradient(var(--acc) calc(var(--p)*1%),var(--line) 0)}
+.ring b{width:36px;height:36px;border-radius:50%;background:var(--card);display:grid;place-items:center;font:600 14px system-ui}
+.chip{font:600 12px system-ui;padding:3px 9px;border-radius:999px;border:1px solid var(--mute);color:var(--mute);white-space:nowrap}
+.chip.g{color:var(--g);border-color:var(--g)}.chip.w{color:var(--amb);border-color:var(--amb)}.chip.a{color:var(--red);border-color:var(--red)}
+table{border-collapse:collapse}td{padding:5px 0;border-top:1px solid var(--line)}td+td{text-align:right}
+input{width:100%;padding:10px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--ink);font:16px system-ui}
+.row{display:flex;gap:8px;flex-wrap:wrap;margin:10px 0}.hd{display:flex;align-items:center;gap:12px;flex-wrap:wrap}#res{margin-top:10px}
+footer{color:var(--mute);font-size:13px;margin-top:28px}
 """
 
 if __name__ == "__main__":
@@ -272,32 +322,53 @@ if __name__ == "__main__":
     top10 = sorted(allrows, key=lambda r: -r["score_o"])[:10]
     brief = ai_brief(ranked, top10) or {}
     VIEWS.update({k: v for k, v in brief.get("views", {}).items() if isinstance(v, dict)})
+    idx = {s: index_info(s) for s in NAMES}
     today = dt.date.today().isoformat()
-    body = (brief_html(brief) + "<h2>Top 10 opportunities</h2><p class=sub>Attractive valuation, growth and a sensible risk and reward, across both markets.</p>"
-            + "".join(opp_card(r, n) for n, r in enumerate(top10, 1))) + "".join(f"<h2>{m}: top 5</h2>" + "".join(card(r, n) for n, r in enumerate(rs, 1))
-                   for m, rs in out.items())
     speech = ("Market brief. " + " ".join(f"{m}: {brief[m].get('mood', '')}" for m in ("India", "US")
-                                          if isinstance(brief.get(m), dict)) + " " if brief else "") + "Here are today's top 10 opportunities. " + ". ".join(
-        f"{n}, {r['name']}" for n, r in enumerate(top10, 1)) + ". Now the top 5 for each market. " + " ".join(
-        f"{m}. " + ". ".join(f"Number {n}, {r['name']}, score {r['score']}" for n, r in enumerate(rs, 1)) + "."
-        for m, rs in out.items())
+                                          if isinstance(brief.get(m), dict)) + " " if brief else "") \
+        + "Here are today's top 10 opportunities. " + ". ".join(
+            f"{n}, {r['name']}" for n, r in enumerate(top10, 1)) + ". Now the top 5 for each market. " + " ".join(
+            f"{m}. " + ". ".join(f"Number {n}, {r['name']}, score {r['score']}" for n, r in enumerate(rs, 1)) + "."
+            for m, rs in out.items())
     data = {m: [dict(rank=n, name=r["name"], sym=r["sym"], score=r["score"], cur=r["cur"],
                      price=round(r["price"]), target=round(r["target"]) if r["target"] else None,
                      sector=r["sector"], why=reasons(r)[0], risk=reasons(r)[1], view=view_text(r["sym"]))
                 for n, r in enumerate(rs, 1)] for m, rs in ranked.items()}
-    page = (f"<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>"
-            f"<title>Jarvis</title><link rel=manifest href=manifest.json><meta name=theme-color content=#0f766e><style>{CSS}</style><main><h1>Jarvis</h1>"
-            f"<p class=sub>Top picks for 1 to 3 year growth, {today}</p><button id=l>Listen to today's picks</button><div id=talk><button id=m>Talk to Jarvis</button><input id=q placeholder='Or type: top 5 India, why Reliance'><p id=a>Tap Talk and ask me about the picks.</p></div>{body}"
-            f"<footer>Scores compare each stock with others in its own market (0 to 100). "
-            f"This is research to help you decide, not financial advice. Tap a stock for details.</footer></main>"
-            "<script>const CHAT_URL=" + json.dumps(CHAT_URL) + ";const D=" + json.dumps(data) + ";const OPP=" + json.dumps([dict(name=r["name"], market=r["market"]) for r in top10]) + ";const SPEECH=" + json.dumps(speech) + ";" + JS + "</script>")
-    os.makedirs("docs", exist_ok=True); os.makedirs("data", exist_ok=True)
+    grid = lambda cards: "<div class=grid>" + "".join(cards) + "</div>"
+    panels = {
+        "ov": ("<div class=tiles>" + "".join(tile(NAMES[s], idx[s]) for s in NAMES) + "</div>"
+               + (grid([mood(brief, "India"), mood(brief, "US")]) if brief else
+                  "<p class=sub>Add your AI key to see the market mood here.</p>")
+               + "<h2>Top 3 opportunities</h2>" + grid(stock_card(r, n, True) for n, r in enumerate(top10[:3], 1))),
+        "opp": ("<p class=sub>Attractive valuation, growth and a sensible risk and reward, across both markets.</p>"
+                + grid(stock_card(r, n, True) for n, r in enumerate(top10, 1))),
+        **{m: grid(stock_card(r, n) for n, r in enumerate(rs, 1)) + rank_table(ranked[m]) for m, rs in out.items()},
+        "ask": ("<div class=w><h3>Ask Jarvis</h3><input id=q placeholder='Ask a question, or type a stock name'>"
+                "<div class=row><button id=m>Talk</button><button id=go>Ask</button>"
+                "<button id=lk>Look up stock</button></div>"
+                "<p id=a>Ask about the picks, or tap Look up stock for live research on any company.</p></div><div id=res></div>"),
+    }
+    labels = [("ov", "Overview"), ("opp", "Top 10"), ("India", "India"), ("US", "US"), ("ask", "Ask Jarvis")]
+    nav = "".join(f"<button data-t={k} aria-selected={'true' if k == 'ov' else 'false'}>{v}</button>" for k, v in labels)
+    secs = "".join(f"<section id={k}{'' if k == 'ov' else ' hidden'}>{panels[k]}</section>" for k, _ in labels)
+    page = ("<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>"
+            "<title>Jarvis</title><link rel=manifest href=manifest.json><meta name=theme-color content=#0f766e>"
+            f"<style>{CSS}</style><main><header><h1>Jarvis</h1><p class=sub>Picks for 1 to 3 year growth, {today}</p>"
+            f"<button id=l>Listen</button></header><nav>{nav}</nav>{secs}"
+            "<footer>Scores compare each stock with others in its own market (0 to 100). Views are written by AI from "
+            "numbers and headlines and can be wrong. This is research to help you decide, not financial advice.</footer></main>"
+            "<script>const CHAT_URL=" + json.dumps(CHAT_URL) + ";const D=" + json.dumps(data)
+            + ";const OPP=" + json.dumps([dict(name=r["name"], market=r["market"]) for r in top10])
+            + ";const SPEECH=" + json.dumps(speech) + ";" + JS + "</script>")
+    os.makedirs("docs", exist_ok=True)
+    os.makedirs("data", exist_ok=True)
     open("docs/index.html", "w", encoding="utf-8").write(page)
     open(f"data/top5-{today}.json", "w").write(json.dumps(out, indent=1, default=float))
     topic = os.environ.get("NTFY_TOPIC")
     if topic:
         import urllib.request
-        msg = "Top 10: " + ", ".join(r["name"] for r in top10) + "\n" + "\n".join(f"{m}: " + ", ".join(r["name"] for r in rs) for m, rs in out.items())
+        msg = "Top 10: " + ", ".join(r["name"] for r in top10) + "\n" + "\n".join(
+            f"{m}: " + ", ".join(r["name"] for r in rs) for m, rs in out.items())
         req = urllib.request.Request("https://ntfy.sh/" + topic, data=msg.encode("utf-8"),
                                      headers={"Title": "Jarvis top 5 picks",
                                               "Click": "https://plad31.github.io/jarvis"})
