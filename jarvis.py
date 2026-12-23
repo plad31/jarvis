@@ -9,7 +9,7 @@ Research aid only, not financial advice.
 import html, json, os, datetime as dt
 import yfinance as yf
 
-CHAT_URL = ""  # paste your Cloudflare Worker address here (inside the quotes)
+CHAT_URL = "broken-surf-41ae.pranit-lad.workers.dev"  # paste your Cloudflare Worker address here (inside the quotes)
 
 WATCH = {
     "India": ["RELIANCE.NS", "TCS.NS", "HDFCBANK.NS", "INFY.NS", "ICICIBANK.NS",
