@@ -109,7 +109,7 @@ def index_info(sym):
 
 
 SYSTEM = ("You are a careful investment research analyst for a personal dashboard. Use ONLY the data and "
-          "headlines given and never invent facts or numbers. The horizon is 1 to 3 years. For each market write a "
+          "headlines given and never invent facts or numbers. The horizon is 1 to 3 years. You get one market at a time: write a "
           "short mood summary, up to 3 key drivers and up to 3 risks. For every stock give a verdict, exactly one of: "
           "Good to invest, Wait, Avoid, with a reason of at most 35 words that weighs valuation, growth, risk and any "
           "news. If headlines are missing, say so rather than guess. Reply with JSON only, shaped as "
@@ -118,35 +118,35 @@ SYSTEM = ("You are a careful investment research analyst for a personal dashboar
 
 
 def ai_brief(ranked, top10):
-    """Asks Claude for a market brief and invest/wait/avoid views. Needs ANTHROPIC_API_KEY."""
+    """Asks Claude (one call per market) for a mood summary and a view on every ranked stock."""
     key = os.environ.get("ANTHROPIC_API_KEY")
     if not key:
         return None
     import urllib.request
-    picks = {r["sym"]: r for rs in ranked.values() for r in rs[:5]}
-    picks.update({r["sym"]: r for r in top10})
-    pack = {"date": dt.date.today().isoformat(), "markets": {}}
-    for m in ranked:
-        pack["markets"][m] = dict(
-            indices={s: index_info(s) for s in INDEX[m]},
-            headlines=sum((headlines(s) for s in INDEX[m]), [])[:8],
-            stocks=[dict(sym=r["sym"], name=r["name"], sector=r["sector"], score=r["score"],
-                         forward_pe=r["pe"], revenue_growth=r["rev"], earnings_growth=r["earn"],
-                         debt_to_equity=r["debt"], volatility=r["vol"], analyst_upside=r["upside"],
-                         headlines=headlines(r["sym"], 4)) for r in picks.values() if r["market"] == m])
-    body = json.dumps({"model": "claude-sonnet-5-5", "max_tokens": 4000, "system": SYSTEM,
-                       "messages": [{"role": "user", "content": json.dumps(pack, default=float)}]})
-    req = urllib.request.Request("https://api.anthropic.com/v1/messages", data=body.encode(),
-                                 headers={"x-api-key": key, "anthropic-version": "2023-06-01",
-                                          "content-type": "application/json"})
-    try:
-        with urllib.request.urlopen(req, timeout=120) as resp:
-            txt = "".join(b.get("text", "") for b in json.load(resp)["content"])
-        return json.loads(txt[txt.index("{"): txt.rindex("}") + 1])
-    except Exception as e:
-        print("AI brief failed:", e)
-        return None
-
+    result = {"views": {}}
+    for m, rs in ranked.items():
+        pack = {"date": dt.date.today().isoformat(), "market": m,
+                "indices": {s: index_info(s) for s in INDEX[m]},
+                "headlines": sum((headlines(s) for s in INDEX[m]), [])[:8],
+                "stocks": [dict(sym=r["sym"], name=r["name"], sector=r["sector"], score=r["score"],
+                                forward_pe=r["pe"], revenue_growth=r["rev"], earnings_growth=r["earn"],
+                                debt_to_equity=r["debt"], volatility=r["vol"], analyst_upside=r["upside"],
+                                headlines=headlines(r["sym"], 3)) for r in rs]}
+        body = json.dumps({"model": "claude-sonnet-5-5", "max_tokens": 8000, "system": SYSTEM,
+                           "messages": [{"role": "user", "content": json.dumps(pack, default=float)}]})
+        req = urllib.request.Request("https://api.anthropic.com/v1/messages", data=body.encode(),
+                                     headers={"x-api-key": key, "anthropic-version": "2023-06-01",
+                                              "content-type": "application/json"})
+        try:
+            with urllib.request.urlopen(req, timeout=180) as resp:
+                txt = "".join(b.get("text", "") for b in json.load(resp)["content"])
+            part = json.loads(txt[txt.index("{"): txt.rindex("}") + 1])
+            if isinstance(part.get(m), dict):
+                result[m] = part[m]
+            result["views"].update({k: v for k, v in part.get("views", {}).items() if isinstance(v, dict)})
+        except Exception as e:
+            print("AI brief failed for", m, "-", e)
+    return result if (result["views"] or len(result) > 1) else None
 
 def view_text(sym):
     v = VIEWS.get(sym)
@@ -197,10 +197,9 @@ def stock_card(r, n, opp=False):
 
 
 def rank_table(rs):
-    rows = "".join(f"<tr><td>{n}</td><td>{esc(r['name'])}</td><td>{r['score']}</td></tr>"
-                   for n, r in enumerate(rs, 1))
-    return f"<details class=card><summary><b>See all {len(rs)} ranked</b></summary><table>{rows}</table></details>"
-
+    return (f"<details class=card><summary><b>See all {len(rs)} with scores</b></summary>"
+            "<div class=grid style='margin:0 10px 12px'>"
+            + "".join(stock_card(r, n) for n, r in enumerate(rs, 1)) + "</div></details>")
 
 NAMES = {"^NSEI": "Nifty 50", "^INDIAVIX": "India VIX", "^GSPC": "S&P 500", "^VIX": "US VIX"}
 
@@ -258,6 +257,27 @@ $('m').onclick=()=>{try{speechSynthesis.speak(new SpeechSynthesisUtterance(''));
 $('q').onkeydown=e=>{if(e.key==='Enter')ask(e.target.value);};
 
 $('go').onclick=()=>ask($('q').value);
+function getPw(){let pw='';try{pw=localStorage.getItem('jpw')||'';}catch(e){}if(!pw){pw=prompt('Jarvis passphrase:')||'';if(pw){try{localStorage.setItem('jpw',pw);}catch(e){}}}return pw;}
+function chart(c,e9,e21,vw){const W=340,H=170,n=c.length,hi=Math.max(...c.map(x=>x[2])),lo=Math.min(...c.map(x=>x[3])),y=v=>4+(hi-v)/(hi-lo||1)*(H-8),bw=W/n;
+ let s=`<svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="Recent candles with EMA and VWAP lines">`;
+ c.forEach((k,i)=>{const x=i*bw+bw/2,col=k[4]>=k[1]?'var(--g)':'var(--red)';
+  s+=`<line x1="${x}" x2="${x}" y1="${y(k[2])}" y2="${y(k[3])}" style="stroke:${col}"/><rect x="${x-bw*.35}" width="${bw*.7}" y="${y(Math.max(k[1],k[4]))}" height="${Math.max(1,Math.abs(y(k[1])-y(k[4])))}" style="fill:${col}"/>`;});
+ const ln=(a,col)=>{let d='';a.forEach((v,i)=>{if(v!=null&&v>=lo&&v<=hi)d+=(d?'L':'M')+(i*bw+bw/2).toFixed(1)+' '+y(v).toFixed(1);});return `<path d="${d}" fill="none" style="stroke:${col}" stroke-width="1.3"/>`;};
+ return s+ln(e9,'var(--acc)')+ln(e21,'var(--amb)')+ln(vw,'var(--mute)')+'</svg>';}
+function intraCard(x){const v=x.bias==='Bullish'?'g':x.bias==='Bearish'?'a':'w';
+ const sg=x.signals.map(s=>`<li>${esc(s.text)} <small>(${s.dir>0?'bullish':s.dir<0?'bearish':'neutral'})</small></li>`).join('');
+ const L=x.levels;const lv=L?`<p><b>Setup idea (${L.side})</b></p><table><tr><td>Entry trigger</td><td>${L.entry}</td></tr><tr><td>Stop loss</td><td>${L.stop}</td></tr><tr><td>Target 1</td><td>${L.t1}</td></tr><tr><td>Target 2</td><td>${L.t2}</td></tr><tr><td>Reward to risk</td><td>${L.rr}</td></tr></table>`:'<p>No clear trade setup right now. Waiting is a valid choice.</p>';
+ return `<div class=card2><div class=hd><span class=ring style="--p:${+x.strength||0}"><b>${+x.strength||0}</b></span><div style="flex:1"><b>${esc(x.name)} (${esc(x.symbol)})</b><br><small>${esc(x.interval)} candles · ${esc(x.currency)} ${esc(x.price)} · ${esc(x.asOf)}<br>Signal strength ${+x.strength||0}/100</small></div><span class="chip ${v}">${esc(x.bias)}</span></div>${chart(x.candles,x.ema9,x.ema21,x.vwap)}<small>Lines: EMA 9 teal, EMA 21 amber, VWAP grey.</small><p><b>What the candles say</b></p><ul>${sg}</ul>${lv}<small>${esc(x.note)}</small></div>`;}
+async function intraday(){const q=$('iq').value.trim();if(!q)return;
+ if(!CHAT_URL){$('ist').textContent='This needs the Cloudflare Worker set up first.';return;}
+ const pw=getPw();if(!pw)return;$('ist').textContent='Reading candles...';$('ires').innerHTML='';
+ try{const r=await fetch(CHAT_URL,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({mode:'intraday',q:q,interval:$('iv').value,pw:pw})});
+  const j=await r.json();
+  if(r.status===401){try{localStorage.removeItem('jpw');}catch(e){}$('ist').textContent='Passphrase not accepted. Tap Analyze to try again.';return;}
+  if(!j.result){$('ist').textContent=j.error||'No data found.';return;}
+  $('ist').textContent='';$('ires').innerHTML=intraCard(j.result);
+ }catch(e){$('ist').textContent='Could not reach Jarvis. Check your connection.';}}
+$('ia').onclick=intraday;
 $('lk').onclick=()=>{const t=$('q').value.trim();if(t)lookup(t);};
 document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>{document.querySelectorAll('nav button').forEach(x=>x.setAttribute('aria-selected',x===b));document.querySelectorAll('main section').forEach(s=>s.hidden=s.id!==b.dataset.t);window.scrollTo(0,0);});
 const esc=s=>String(s==null?'':s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
@@ -303,6 +323,7 @@ summary::-webkit-details-marker{display:none}summary:focus-visible,button:focus-
 table{border-collapse:collapse}td{padding:5px 0;border-top:1px solid var(--line)}td+td{text-align:right}
 input{width:100%;padding:10px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--ink);font:16px system-ui}
 .row{display:flex;gap:8px;flex-wrap:wrap;margin:10px 0}.hd{display:flex;align-items:center;gap:12px;flex-wrap:wrap}#res{margin-top:10px}
+select{padding:9px;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--ink);font:16px system-ui}
 footer{color:var(--mute);font-size:13px;margin-top:28px}
 """
 
@@ -343,12 +364,17 @@ if __name__ == "__main__":
         "opp": ("<p class=sub>Attractive valuation, growth and a sensible risk and reward, across both markets.</p>"
                 + grid(stock_card(r, n, True) for n, r in enumerate(top10, 1))),
         **{m: grid(stock_card(r, n) for n, r in enumerate(rs, 1)) + rank_table(ranked[m]) for m, rs in out.items()},
+        "intra": ("<div class=w><h3>Intraday candle analysis</h3><p class=sub>Reads recent 5 or 15 minute candles "
+                  "and indicators to estimate whether a stock is leaning up or down today. Prices may be delayed.</p>"
+                  "<input id=iq placeholder='Stock name or ticker, e.g. Reliance or TSLA'>"
+                  "<div class=row><select id=iv><option value=5m>5 minute</option><option value=15m>15 minute</option></select>"
+                  "<button id=ia>Analyze candles</button></div><p id=ist></p></div><div id=ires></div>"),
         "ask": ("<div class=w><h3>Ask Jarvis</h3><input id=q placeholder='Ask a question, or type a stock name'>"
                 "<div class=row><button id=m>Talk</button><button id=go>Ask</button>"
                 "<button id=lk>Look up stock</button></div>"
                 "<p id=a>Ask about the picks, or tap Look up stock for live research on any company.</p></div><div id=res></div>"),
     }
-    labels = [("ov", "Overview"), ("opp", "Top 10"), ("India", "India"), ("US", "US"), ("ask", "Ask Jarvis")]
+    labels = [("ov", "Overview"), ("opp", "Top 10"), ("India", "India"), ("US", "US"), ("intra", "Intraday"), ("ask", "Ask Jarvis")]
     nav = "".join(f"<button data-t={k} aria-selected={'true' if k == 'ov' else 'false'}>{v}</button>" for k, v in labels)
     secs = "".join(f"<section id={k}{'' if k == 'ov' else ' hidden'}>{panels[k]}</section>" for k, _ in labels)
     page = ("<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>"
